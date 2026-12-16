@@ -3,9 +3,9 @@
 一个追求「快、省内存」的浏览器原型：窗口、标签栏和地址栏用 Rust + [GPUI](https://github.com/zed-industries/gpui) 画，
 网页由可替换的引擎画（目前是 CEF，也就是可嵌入的 Chromium）。
 
-状态：**原型**。在云端 Linux（无显卡）上跑通并测过；Windows 版能编译出来但还没人实际运行过，
-见 [docs/windows-verification.md](docs/windows-verification.md)。和原计划不一致的地方都记在
-[implementation-notes.md](implementation-notes.md)。
+状态：**原型**。在云端 Linux（无显卡）上跑通并测过。Windows 版只在自动编译机器上跑过冒烟测试
+（能启动、能嵌入并加载网页），还没有人在真机上用过，见 [docs/windows-verification.md](docs/windows-verification.md)。
+和计划不一样的地方、踩过的坑、内存数字都在 [implementation-notes.md](implementation-notes.md)。
 
 ## 现在能做什么
 
