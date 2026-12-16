@@ -17,6 +17,11 @@ pub type OsKeyEvent = cef::sys::MSG;
 
 pub struct Native;
 
+/// CEF's bindings and `windows-sys` each declare their own `HWND` type for the same handle.
+fn win32_handle(window: cef_window_handle_t) -> HWND {
+    window.0 as HWND
+}
+
 impl Native {
     pub fn new() -> Self {
         Self
@@ -33,8 +38,8 @@ impl Native {
     /// window: `SetAsChild` makes the browser a `WS_CHILD` of it.
     pub fn parent_for(&self, host: HostWindow, _bounds: PixelRect) -> cef_window_handle_t {
         match host {
-            HostWindow::Win32(hwnd) => hwnd as cef_window_handle_t,
-            HostWindow::X11(_) => std::ptr::null_mut::<std::ffi::c_void>() as cef_window_handle_t,
+            HostWindow::Win32(hwnd) => cef::sys::HWND(hwnd as *mut _),
+            HostWindow::X11(_) => cef::sys::HWND(std::ptr::null_mut()),
         }
     }
 
@@ -48,7 +53,7 @@ impl Native {
         // makes these calls fail harmlessly.
         unsafe {
             SetWindowPos(
-                child as HWND,
+                win32_handle(child),
                 std::ptr::null_mut(),
                 bounds.x,
                 bounds.y,
@@ -62,7 +67,7 @@ impl Native {
     pub fn set_visible(&self, child: cef_window_handle_t, visible: bool) {
         // SAFETY: as above.
         unsafe {
-            ShowWindow(child as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
+            ShowWindow(win32_handle(child), if visible { SW_SHOWNA } else { SW_HIDE });
         }
     }
 
@@ -70,7 +75,7 @@ impl Native {
     pub fn focus_child(&self, child: cef_window_handle_t) {
         // SAFETY: `child` is the live HWND CEF returned for this browser, created on this thread.
         unsafe {
-            SetFocus(child as HWND);
+            SetFocus(win32_handle(child));
         }
     }
 
