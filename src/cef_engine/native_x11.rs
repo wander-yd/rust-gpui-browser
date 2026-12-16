@@ -221,6 +221,15 @@ impl Native {
         let _ = connection.flush();
     }
 
+    /// CEF closes a browser's own X11 window when the browser closes.
+    pub const DESTROYS_BROWSER_WINDOWS: bool = false;
+
+    pub fn window_id(window: cef_window_handle_t) -> isize {
+        window as isize
+    }
+
+    pub fn destroy_window(&self, _window: isize) {}
+
     /// Nothing to do: the X server tells Chromium whenever a browser becomes covered.
     pub fn hide_again(&self, _child: cef_window_handle_t, _bounds: PixelRect) {}
 

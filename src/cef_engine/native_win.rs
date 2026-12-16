@@ -9,7 +9,8 @@ use cef::sys::cef_window_handle_t;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    DestroyWindow, GW_CHILD, GetWindow, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow,
 };
 
 /// The native event type CEF passes to keyboard handlers on this platform.
@@ -66,9 +67,10 @@ impl Native {
 
     /// Shows a browser at `bounds`, or hides it.
     ///
-    /// Hiding the window is not enough: the page would keep running as if it were shown
-    /// (found by `bench/windows-smoke.ps1`). CEF hides the page itself only when its window
-    /// is sized to nothing, which is also what CEF's sample application does.
+    /// Hiding CEF's window takes the page off the screen, but the page keeps running as if
+    /// it were shown: `visibilityState` stays "visible" and it paints 60 frames a second
+    /// (found by `bench/windows-smoke.ps1`). Chromium only treats a page as hidden when its
+    /// own window, a child of CEF's, is hidden or shown, so both are.
     pub fn set_visible(
         &self,
         host: HostWindow,
@@ -78,13 +80,55 @@ impl Native {
     ) {
         if visible {
             self.set_bounds(host, child, bounds);
-        } else {
-            Self::size_to_nothing(child);
         }
         let show = if visible { SW_SHOWNA } else { SW_HIDE };
-        // SAFETY: `child` is the live HWND CEF returned for this browser.
+        let page = Self::page_window(child);
+        // SAFETY: `child` is the live HWND CEF returned for this browser, and `page` is
+        // checked; stale handles make these calls fail harmlessly.
         unsafe {
+            if !page.is_null() {
+                ShowWindow(page, show);
+            }
             ShowWindow(win32_handle(child), show);
+        }
+    }
+
+    /// Hides an already hidden browser's page once more, for a hide that came too early:
+    /// Chromium ignores it until it has shown a new browser's page once. Its window is
+    /// shown and hidden again while CEF's window around it stays hidden.
+    pub fn hide_again(&self, child: cef_window_handle_t, _bounds: PixelRect) {
+        let page = Self::page_window(child);
+        if page.is_null() {
+            return;
+        }
+        // SAFETY: as above.
+        unsafe {
+            ShowWindow(page, SW_SHOWNA);
+            ShowWindow(page, SW_HIDE);
+        }
+    }
+
+    /// Chromium's own window for the page: the only child of the window CEF returns.
+    fn page_window(child: cef_window_handle_t) -> HWND {
+        // SAFETY: as above.
+        unsafe { GetWindow(win32_handle(child), GW_CHILD) }
+    }
+
+    /// On Windows CEF does not close a browser's own window. Unless the application says it
+    /// will, CEF posts `WM_CLOSE` to the top-level window, which here is the whole shell.
+    pub const DESTROYS_BROWSER_WINDOWS: bool = true;
+
+    pub fn window_id(window: cef_window_handle_t) -> isize {
+        window.0 as isize
+    }
+
+    /// Destroys a browser's window after the browser agreed to close. CEF then finishes
+    /// closing the browser.
+    pub fn destroy_window(&self, window: isize) {
+        // SAFETY: the handle came from a browser that is closing; if its window is already
+        // gone the call fails harmlessly.
+        unsafe {
+            DestroyWindow(window as HWND);
         }
     }
 

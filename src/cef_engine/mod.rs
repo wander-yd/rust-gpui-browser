@@ -26,6 +26,9 @@ pub type PumpScheduler = Arc<dyn Fn(i64) + Send + Sync>;
 
 type Events = Arc<Mutex<Vec<EngineEvent>>>;
 
+/// Windows of closing browsers that the engine must destroy itself; see `do_close`.
+type ClosingWindows = Arc<Mutex<Vec<isize>>>;
+
 /// Who has the keyboard: the shell's own UI, or a page. Shared with CEF's callbacks.
 #[derive(Default)]
 struct KeyboardOwner {
@@ -133,7 +136,7 @@ wrap_load_handler! {
 }
 
 wrap_life_span_handler! {
-    struct LifeSpanHandlerBuilder { events: Events, open_browsers: Arc<AtomicUsize> }
+    struct LifeSpanHandlerBuilder { events: Events, open_browsers: Arc<AtomicUsize>, closing: ClosingWindows }
     impl LifeSpanHandler {
         fn on_before_popup(
             &self,
@@ -160,6 +163,23 @@ wrap_life_span_handler! {
 
         fn on_after_created(&self, _browser: Option<&mut Browser>) {
             self.open_browsers.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
+            if !native::Native::DESTROYS_BROWSER_WINDOWS {
+                return 0;
+            }
+            // Returning 1 tells CEF that the engine closes the browser's window. Left to
+            // itself, CEF on Windows asks the top-level window to close instead, and
+            // closing one tab would close the whole shell. Destroyed from `pump`, after
+            // this callback has returned.
+            let window = browser
+                .and_then(|browser| browser.host())
+                .map(|host| native::Native::window_id(host.window_handle()));
+            if let (Some(window), Ok(mut closing)) = (window, self.closing.lock()) {
+                closing.push(window);
+            }
+            1
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
@@ -222,7 +242,7 @@ wrap_keyboard_handler! {
 }
 
 wrap_client! {
-    struct ClientBuilder { tab: TabId, events: Events, open_browsers: Arc<AtomicUsize>, keyboard: Arc<KeyboardOwner> }
+    struct ClientBuilder { tab: TabId, events: Events, open_browsers: Arc<AtomicUsize>, closing: ClosingWindows, keyboard: Arc<KeyboardOwner> }
     impl Client {
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(DisplayHandlerBuilder::new(self.tab, self.events.clone()))
@@ -231,7 +251,11 @@ wrap_client! {
             Some(LoadHandlerBuilder::new(self.tab, self.events.clone()))
         }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(LifeSpanHandlerBuilder::new(self.events.clone(), self.open_browsers.clone()))
+            Some(LifeSpanHandlerBuilder::new(
+                self.events.clone(),
+                self.open_browsers.clone(),
+                self.closing.clone(),
+            ))
         }
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(FocusHandlerBuilder::new(self.tab, self.events.clone(), self.keyboard.clone()))
@@ -286,6 +310,7 @@ pub struct CefEngine {
     events: Events,
     tabs: HashMap<TabId, LiveTab>,
     open_browsers: Arc<AtomicUsize>,
+    closing: ClosingWindows,
     /// True after the shell took the keyboard back with `set_focused(tab, false)`.
     keyboard: Arc<KeyboardOwner>,
     /// The tab whose page was last given the keyboard, to avoid telling CEF twice.
@@ -325,12 +350,27 @@ impl CefEngine {
             events: Events::default(),
             tabs: HashMap::new(),
             open_browsers: Arc::new(AtomicUsize::new(0)),
+            closing: ClosingWindows::default(),
             keyboard: Arc::default(),
             focused_tab: None,
             host: None,
             native: native::Native::new(),
             shut_down: false,
         })
+    }
+}
+
+impl CefEngine {
+    /// Destroys the windows of browsers that agreed to close; see `do_close`.
+    fn destroy_closing_windows(&self) {
+        let windows = self
+            .closing
+            .lock()
+            .map(|mut closing| std::mem::take(&mut *closing))
+            .unwrap_or_default();
+        for window in windows {
+            self.native.destroy_window(window);
+        }
     }
 }
 
@@ -347,6 +387,7 @@ impl Engine for CefEngine {
             tab,
             self.events.clone(),
             self.open_browsers.clone(),
+            self.closing.clone(),
             self.keyboard.clone(),
         );
         self.host = Some(host);
@@ -504,6 +545,7 @@ impl Engine for CefEngine {
         if !self.shut_down {
             self.native.dispatch_native_events();
             do_message_loop_work();
+            self.destroy_closing_windows();
         }
     }
 
@@ -549,6 +591,7 @@ impl Engine for CefEngine {
             // Closing a browser's window is itself a native event on X11.
             self.native.dispatch_native_events();
             do_message_loop_work();
+            self.destroy_closing_windows();
             std::thread::sleep(Duration::from_millis(5));
         }
         self.shut_down = true;
