@@ -1,7 +1,7 @@
 # Starts the built browser on a Windows machine with three tabs of visibility-probe.html,
-# switches tabs with real mouse clicks, and checks from the test server's log that after
-# each step only the shown tab's page runs as visible. Used by
-# .github/workflows/windows-build.yml.
+# switches tabs with real mouse clicks, closes one with Ctrl+W, and checks from the test
+# server's log that after each step only the shown tab's page runs as visible. Then closes
+# the window and checks that every process exits. Used by .github/workflows/windows-build.yml.
 #
 # usage: pwsh bench/windows-smoke.ps1 <folder with rust-gpui-browser.exe> <folder for logs>
 param(
@@ -62,12 +62,21 @@ function Click($x, $y) {
     [Win32]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)  # left button up
 }
 
-# Each step: what to do, how long to wait, and which tab must then be the only visible one.
-# With three tabs each is about 215 pixels wide and the tab bar is 36 pixels high.
+# Sends Ctrl+W to the browser window.
+function CloseTab {
+    $app.Refresh()
+    [Win32]::SetForegroundWindow($app.MainWindowHandle) | Out-Null
+    [System.Windows.Forms.SendKeys]::SendWait('^w')
+}
+
+# Each step: what to do, how long to wait, which tab must then be the only visible one, and
+# which tabs are closed by then. With three tabs each is about 215 pixels wide and the tab
+# bar is 36 pixels high.
 $steps = @(
-    @{ Name = 'startup, first tab shown';  Do = { };            Wait = 25; Shown = 'A' },
-    @{ Name = 'second tab clicked';        Do = { Click 320 18 }; Wait = 10; Shown = 'B' },
-    @{ Name = 'first tab clicked again';   Do = { Click 100 18 }; Wait = 10; Shown = 'A' }
+    @{ Name = 'startup, first tab shown'; Do = { };              Wait = 25; Shown = 'A'; Closed = @() },
+    @{ Name = 'second tab clicked';       Do = { Click 320 18 }; Wait = 10; Shown = 'B'; Closed = @() },
+    @{ Name = 'first tab clicked again';  Do = { Click 100 18 }; Wait = 10; Shown = 'A'; Closed = @() },
+    @{ Name = 'first tab closed, Ctrl+W'; Do = { CloseTab };     Wait = 10; Shown = 'B'; Closed = @('A') }
 )
 $index = 0
 foreach ($step in $steps) {
@@ -81,7 +90,16 @@ foreach ($step in $steps) {
 
 $app.Refresh()
 $stillRunning = -not $app.HasExited
-if ($stillRunning) { Stop-Process -Id $app.Id -Force }
+
+# Close the window the way a person does and see whether everything exits.
+$exitedInTime = $false
+$leftOver = 0
+if ($stillRunning) {
+    $app.CloseMainWindow() | Out-Null
+    $exitedInTime = $app.WaitForExit(10000)
+    Start-Sleep -Seconds 2
+    $leftOver = @(Get-Process rust-gpui-browser -ErrorAction SilentlyContinue).Count
+}
 Get-Process rust-gpui-browser -ErrorAction SilentlyContinue | Stop-Process -Force
 Stop-Process -Id $server.Id -Force
 Remove-Item -Recurse -Force $env:BROWSER_PROFILE_DIR -ErrorAction SilentlyContinue
@@ -101,9 +119,18 @@ $beats = @(Get-Content "$OutDir\server.log" -ErrorAction SilentlyContinue |
 
 $failures = @()
 if (-not $stillRunning) { $failures += 'the browser exited or crashed during the test' }
+elseif (-not $exitedInTime) { $failures += 'the browser did not exit within 10 seconds of closing its window' }
+elseif ($leftOver -gt 0) { $failures += "$leftOver browser processes were left over after closing the window" }
+Write-Host "still running after all steps: $stillRunning; exited after closing the window: $exitedInTime; processes left over: $leftOver"
 foreach ($step in $steps) {
     Write-Host "--- $($step.Name)"
     foreach ($tab in 'A', 'B', 'C') {
+        if ($step.Closed -contains $tab) {
+            $late = @($beats | Where-Object { $_.Tab -eq $tab -and $_.Time -gt $step.To.AddSeconds(-5) -and $_.Time -le $step.To })
+            Write-Host "tab ${tab}: closed, $($late.Count) reports in the last 5 seconds"
+            if ($late.Count -gt 0) { $failures += "$($step.Name): tab $tab's page is still running" }
+            continue
+        }
         # The last two reports of the step: the earlier ones were sent while it settled.
         $seen = @($beats | Where-Object { $_.Tab -eq $tab -and $_.Time -gt $step.From -and $_.Time -le $step.To } |
             Select-Object -Last 2)
