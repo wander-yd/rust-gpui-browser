@@ -154,7 +154,9 @@ foreach ($step in $steps) {
             continue
         }
         # The last two reports of the step: the earlier ones were sent while it settled.
-        $seen = @($beats | Where-Object { $_.Tab -eq $tab -and $_.Time -gt $step.From -and $_.Time -le $step.To } |
+        # The log's times are whole seconds, so the step's last second is left out: a
+        # report from the start of the next step could fall into it.
+        $seen = @($beats | Where-Object { $_.Tab -eq $tab -and $_.Time -gt $step.From -and $_.Time -lt $step.To.AddSeconds(-1) } |
             Select-Object -Last 2)
         if ($seen.Count -lt 2) {
             Write-Host "tab ${tab}: no reports"

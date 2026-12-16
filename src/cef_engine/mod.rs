@@ -295,6 +295,8 @@ struct LiveTab {
     host: HostWindow,
     bounds: PixelRect,
     visible: bool,
+    /// True once the first page has started to arrive.
+    committed: bool,
     /// True once the first page finished loading. Chromium ignores being hidden until it
     /// has shown a new browser once, so a hide before this is repeated then; see
     /// `take_events`.
@@ -422,6 +424,7 @@ impl Engine for CefEngine {
                         host,
                         bounds,
                         visible: true,
+                        committed: false,
                         settled: false,
                     },
                 );
@@ -561,13 +564,21 @@ impl Engine for CefEngine {
             .map(|mut events| std::mem::take(&mut *events))
             .unwrap_or_default();
         for event in &events {
-            let EngineEvent::LoadState { tab, loading, .. } = event else {
-                continue;
+            let (tab, loaded) = match event {
+                EngineEvent::UrlChanged { tab, .. } => (tab, false),
+                EngineEvent::LoadState { tab, loading, .. } => (tab, !loading),
+                _ => continue,
             };
             let Some(live) = self.tabs.get_mut(tab) else {
                 continue;
             };
-            if *loading || live.settled {
+            if !loaded {
+                live.committed |= matches!(event, EngineEvent::UrlChanged { .. });
+                continue;
+            }
+            // A new browser reports "not loading" once before its first page is even
+            // requested; that one does not count.
+            if live.settled || !live.committed {
                 continue;
             }
             live.settled = true;
