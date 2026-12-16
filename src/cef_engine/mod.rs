@@ -296,7 +296,8 @@ struct LiveTab {
     bounds: PixelRect,
     visible: bool,
     /// True once the first page finished loading. Chromium ignores being hidden until it
-    /// has shown a new browser once, so a hide before this is repeated; see `take_events`.
+    /// has shown a new browser once, so a hide before this is repeated then; see
+    /// `take_events`.
     settled: bool,
 }
 
@@ -566,13 +567,19 @@ impl Engine for CefEngine {
             let Some(live) = self.tabs.get_mut(tab) else {
                 continue;
             };
-            if !live.visible && !live.settled {
+            if *loading || live.settled {
+                continue;
+            }
+            live.settled = true;
+            if !live.visible {
                 // A tab opened in the background was hidden before Chromium showed it.
+                // Not repeated earlier than this: hidden for real before its first page
+                // has loaded, a browser on Windows does not load the page until it is
+                // shown (smoke test).
                 if let Some(child) = live.child_window() {
                     self.native.hide_again(child, live.bounds);
                 }
             }
-            live.settled |= !loading;
         }
         events
     }
