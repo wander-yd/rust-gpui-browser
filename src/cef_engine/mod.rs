@@ -270,6 +270,10 @@ struct LiveTab {
     browser: Browser,
     host: HostWindow,
     bounds: PixelRect,
+    visible: bool,
+    /// True once the first page finished loading. Chromium ignores being hidden until it
+    /// has shown a new browser once, so a hide before this is repeated; see `take_events`.
+    settled: bool,
 }
 
 impl LiveTab {
@@ -375,6 +379,8 @@ impl Engine for CefEngine {
                         browser,
                         host,
                         bounds,
+                        visible: true,
+                        settled: false,
                     },
                 );
             }
@@ -418,6 +424,10 @@ impl Engine for CefEngine {
             return;
         }
         live.bounds = bounds;
+        if !live.visible {
+            // Applied when the tab is shown.
+            return;
+        }
         if let Some(child) = live.child_window() {
             self.native.set_bounds(live.host, child, bounds);
         }
@@ -427,11 +437,13 @@ impl Engine for CefEngine {
     }
 
     fn set_visible(&mut self, tab: TabId, visible: bool) {
-        let Some(live) = self.tabs.get(&tab) else {
+        let Some(live) = self.tabs.get_mut(&tab) else {
             return;
         };
+        live.visible = visible;
         if let Some(child) = live.child_window() {
-            self.native.set_visible(child, visible);
+            self.native
+                .set_visible(live.host, child, live.bounds, visible);
         }
     }
 
@@ -474,7 +486,8 @@ impl Engine for CefEngine {
             self.focused_tab = None;
         }
         if let Some(child) = live.child_window() {
-            self.native.set_visible(child, false);
+            self.native
+                .set_visible(live.host, child, live.bounds, false);
         }
         if let Some(host) = live.browser.host() {
             // Force close: skip `beforeunload` prompts. Chromium then ends the renderer
@@ -499,10 +512,27 @@ impl Engine for CefEngine {
     }
 
     fn take_events(&mut self) -> Vec<EngineEvent> {
-        self.events
+        let events = self
+            .events
             .lock()
             .map(|mut events| std::mem::take(&mut *events))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for event in &events {
+            let EngineEvent::LoadState { tab, loading, .. } = event else {
+                continue;
+            };
+            let Some(live) = self.tabs.get_mut(tab) else {
+                continue;
+            };
+            if !live.visible && !live.settled {
+                // A tab opened in the background was hidden before Chromium showed it.
+                if let Some(child) = live.child_window() {
+                    self.native.hide_again(child, live.bounds);
+                }
+            }
+            live.settled |= !loading;
+        }
+        events
     }
 
     fn shutdown(&mut self) {

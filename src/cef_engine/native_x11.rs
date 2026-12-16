@@ -197,7 +197,17 @@ impl Native {
 
     /// Shows a browser by raising it above the cover, or hides it by lowering it below.
     /// See [`Container::cover`] for why a hidden browser is not unmapped.
-    pub fn set_visible(&self, child: cef_window_handle_t, visible: bool) {
+    pub fn set_visible(
+        &self,
+        host: HostWindow,
+        child: cef_window_handle_t,
+        bounds: PixelRect,
+        visible: bool,
+    ) {
+        if visible {
+            // A hidden browser is not resized with the window.
+            self.set_bounds(host, child, bounds);
+        }
         let Some((connection, _)) = &self.connection else {
             return;
         };
@@ -210,6 +220,9 @@ impl Native {
         let _ = connection.configure_window(child as u32, &aux);
         let _ = connection.flush();
     }
+
+    /// Nothing to do: the X server tells Chromium whenever a browser becomes covered.
+    pub fn hide_again(&self, _child: cef_window_handle_t, _bounds: PixelRect) {}
 
     /// Gives keyboard focus to the browser's window. Chromium does not take X11 input focus
     /// for an embedded child by itself; without this, keys only reach the page while the
