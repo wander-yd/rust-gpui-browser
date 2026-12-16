@@ -1,15 +1,15 @@
 //! Windows half of the windowed-child embedding: move, size, show, hide and focus the child
 //! `HWND` Chromium created (via `SetAsChild`) inside the shell's window.
 //!
-//! NOT YET RUN: this file is compiled and exercised only on Windows. See
-//! `docs/windows-verification.md`.
+//! Only run by the automated smoke test (`bench/windows-smoke.ps1`) on a Windows build
+//! machine, never by a person. See `docs/windows-verification.md`.
 
 use crate::engine::{HostWindow, PixelRect};
 use cef::sys::cef_window_handle_t;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
 /// The native event type CEF passes to keyboard handlers on this platform.
@@ -64,10 +64,29 @@ impl Native {
         }
     }
 
+    /// Shows or hides a browser. The shell sets the bounds again before showing one.
+    ///
+    /// Hiding the window is not enough: the page would keep running as if it were shown
+    /// (found by `bench/windows-smoke.ps1`). CEF hides the page itself only when its window
+    /// is sized to nothing, which is also what CEF's sample application does.
     pub fn set_visible(&self, child: cef_window_handle_t, visible: bool) {
+        let child = win32_handle(child);
         // SAFETY: as above.
         unsafe {
-            ShowWindow(win32_handle(child), if visible { SW_SHOWNA } else { SW_HIDE });
+            if visible {
+                ShowWindow(child, SW_SHOWNA);
+            } else {
+                SetWindowPos(
+                    child,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+                );
+                ShowWindow(child, SW_HIDE);
+            }
         }
     }
 
