@@ -1,0 +1,81 @@
+# Builds the Windows executable so that it can be tried on a PC without installing Rust or
+# Visual Studio. Download the "rust-gpui-browser-windows" artifact from the run's summary page.
+name: Windows build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # One copy of the CEF binaries, outside target/, so it can be cached between runs.
+      CEF_PATH: ${{ github.workspace }}\.cef
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache CEF binaries
+        uses: actions/cache@v6
+        with:
+          path: .cef
+          key: cef-windows-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache Cargo build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-${{ hashFiles('Cargo.lock') }}
+
+      - name: Unit tests
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      # The executable needs libcef.dll and Chromium's resource files beside it; cef-dll-sys
+      # copied them into target/release during the build.
+      - name: Collect files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rust-gpui-browser.exe dist/
+          Get-ChildItem target/release -File |
+            Where-Object { $_.Extension -in '.dll', '.pak', '.dat', '.bin', '.json' } |
+            Copy-Item -Destination dist/
+          Copy-Item target/release/locales dist/locales -Recurse
+          Copy-Item docs/windows-verification.md dist/
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-gpui-browser-windows
+          path: dist
+          if-no-files-found: error
+
+      # Runs the real window on this machine: does it start, does a page load inside it, and
+      # are background tabs told that they are hidden. It cannot judge how the window looks;
+      # the screenshot in the "windows-smoke-test" artifact is for that.
+      - name: Smoke test
+        shell: pwsh
+        run: bench/windows-smoke.ps1 -AppDir dist -OutDir smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke-test
+          path: smoke
+          if-no-files-found: ignore
