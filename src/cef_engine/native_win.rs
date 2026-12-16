@@ -132,40 +132,6 @@ impl Native {
         }
     }
 
-    /// Hides an already hidden browser's page once more, for a hide that came too early:
-    /// Chromium ignores it until it has shown a new browser's page once. Giving the page
-    /// its size back while its window stays hidden counts as showing it.
-    pub fn hide_again(&self, child: cef_window_handle_t, bounds: PixelRect) {
-        // SAFETY: as above.
-        unsafe {
-            SetWindowPos(
-                win32_handle(child),
-                std::ptr::null_mut(),
-                0,
-                0,
-                bounds.width,
-                bounds.height,
-                SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
-            );
-        }
-        Self::size_to_nothing(child);
-    }
-
-    fn size_to_nothing(child: cef_window_handle_t) {
-        // SAFETY: as above.
-        unsafe {
-            SetWindowPos(
-                win32_handle(child),
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
-            );
-        }
-    }
-
     /// Gives keyboard focus to the browser's window.
     pub fn focus_child(&self, child: cef_window_handle_t) {
         // SAFETY: `child` is the live HWND CEF returned for this browser, created on this thread.
