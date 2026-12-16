@@ -1,0 +1,30 @@
+[package]
+name = "rust-gpui-browser"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "A fast, low-memory browser prototype: GPUI shell with a swappable web engine"
+
+[dependencies]
+gpui = "0.3.0"
+# `x11` only affects Linux: the page view is an X11 child window, so the shell must be X11 too.
+gpui_platform = { version = "0.3.0", features = ["x11"] }
+# The CEF sandbox needs extra per-OS packaging, so the default `sandbox` feature is off.
+cef = { version = "158.1.1", default-features = false }
+futures = "0.3"
+raw-window-handle = "0.6"
+unicode-segmentation = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = "0.13"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+debug = false

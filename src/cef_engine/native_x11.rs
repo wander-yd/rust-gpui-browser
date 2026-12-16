@@ -1,0 +1,228 @@
+//! Linux (X11) half of the windowed-child embedding: place, show, hide and focus the native
+//! child window Chromium created inside the shell's window.
+//!
+//! Chromium is not parented to the shell's window directly. GPUI's X11 window uses a 32-bit
+//! (ARGB) visual, while CEF creates its child with the screen's default 24-bit visual and
+//! "copy the colormap from the parent", which the X server rejects (`BadMatch`) under a
+//! parent with a different visual. So this module puts one plain container window with the
+//! default visual over the page area and gives CEF that as its parent.
+
+use crate::engine::{HostWindow, PixelRect};
+use cef::sys::cef_window_handle_t;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{
+    ConfigureWindowAux, ConnectionExt, CreateWindowAux, InputFocus, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// The native event type CEF passes to keyboard handlers on this platform.
+pub type OsKeyEvent = cef::sys::XEvent;
+
+/// Shown for an instant before a page paints; matches the shell's window background.
+const CONTAINER_BACKGROUND: u32 = 0x1f1b18;
+
+/// `g_main_context_iteration` from the GLib that libcef already loaded.
+type GlibIteration = unsafe extern "C" fn(context: *mut std::ffi::c_void, may_block: i32) -> i32;
+
+pub struct Native {
+    /// See [`Native::dispatch_native_events`].
+    glib_iteration: Option<GlibIteration>,
+    /// A second, private connection to the X server. X11 lets any client configure any
+    /// window, so this does not need to share GPUI's or Chromium's connection.
+    connection: Option<(RustConnection, usize)>,
+    /// The container window created inside each host window.
+    containers: RefCell<HashMap<u32, u32>>,
+}
+
+impl Native {
+    pub fn new() -> Self {
+        let connection = x11rb::connect(None);
+        if let Err(error) = &connection {
+            eprintln!("x11: cannot connect to the display: {error}");
+        }
+        // Looked up at run time so that building does not need GLib's development files.
+        // SAFETY: the symbol name is a valid C string, and if present it is GLib's function
+        // with exactly this signature.
+        let glib_iteration = unsafe {
+            let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"g_main_context_iteration".as_ptr());
+            (!symbol.is_null())
+                .then(|| std::mem::transmute::<*mut libc::c_void, GlibIteration>(symbol))
+        };
+        if glib_iteration.is_none() {
+            eprintln!("x11: GLib not found; pages will not receive mouse or keyboard input");
+        }
+        Self {
+            glib_iteration,
+            connection: connection.ok(),
+            containers: RefCell::default(),
+        }
+    }
+
+    /// How often to call [`Native::dispatch_native_events`] when nothing else asks for it.
+    /// Nothing wakes the shell when Chromium's X11 connection has input waiting, so this is
+    /// the worst-case delay before a click or key reaches the page.
+    pub const IDLE_PUMP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8);
+
+    /// Delivers Chromium's pending X11 events (mouse, keyboard, resize).
+    ///
+    /// Chromium reads its X11 connection from a GLib event source. With CEF's external
+    /// message pump, `do_message_loop_work` does not run GLib's main loop, and GPUI's main
+    /// loop is not GLib either, so it is run here by hand.
+    pub fn dispatch_native_events(&self) {
+        let Some(iteration) = self.glib_iteration else {
+            return;
+        };
+        // Bounded so that a flood of events cannot starve the shell's own UI.
+        for _ in 0..256 {
+            // SAFETY: a null context means GLib's default main context, which Chromium's UI
+            // thread (this thread) owns; `0` makes the call return instead of waiting.
+            if unsafe { iteration(std::ptr::null_mut(), 0) } == 0 {
+                break;
+            }
+        }
+    }
+
+    /// The window CEF should create its browser inside, covering `bounds` of `host`.
+    pub fn parent_for(&self, host: HostWindow, bounds: PixelRect) -> cef_window_handle_t {
+        let (Some((connection, screen)), HostWindow::X11(host)) = (&self.connection, host) else {
+            return 0;
+        };
+        if let Some(container) = self.containers.borrow().get(&host) {
+            return *container as cef_window_handle_t;
+        }
+        let screen = &connection.setup().roots[*screen];
+        let Ok(container) = connection.generate_id() else {
+            return 0;
+        };
+        // A different depth than the parent is only accepted with an explicit visual,
+        // colormap and border pixel.
+        let aux = CreateWindowAux::new()
+            .background_pixel(CONTAINER_BACKGROUND)
+            .border_pixel(0)
+            .colormap(screen.default_colormap);
+        let created = connection.create_window(
+            screen.root_depth,
+            container,
+            host,
+            bounds.x as i16,
+            bounds.y as i16,
+            bounds.width.max(1) as u16,
+            bounds.height.max(1) as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &aux,
+        );
+        let mapped = connection.map_window(container);
+        // Wait for the server so that CEF, on its own connection, finds the window.
+        if created.is_err() || mapped.is_err() || connection.sync().is_err() {
+            eprintln!("x11: could not create the page container window");
+            return 0;
+        }
+        self.containers.borrow_mut().insert(host, container);
+        container as cef_window_handle_t
+    }
+
+    /// Where CEF should put its browser inside the window from [`Native::parent_for`].
+    pub fn child_rect(bounds: PixelRect) -> PixelRect {
+        PixelRect {
+            x: 0,
+            y: 0,
+            ..bounds
+        }
+    }
+
+    pub fn set_bounds(&self, host: HostWindow, child: cef_window_handle_t, bounds: PixelRect) {
+        let (Some((connection, _)), HostWindow::X11(host)) = (&self.connection, host) else {
+            return;
+        };
+        let width = bounds.width.max(1) as u32;
+        let height = bounds.height.max(1) as u32;
+        if let Some(container) = self.containers.borrow().get(&host) {
+            let aux = ConfigureWindowAux::new()
+                .x(bounds.x)
+                .y(bounds.y)
+                .width(width)
+                .height(height);
+            let _ = connection.configure_window(*container, &aux);
+        }
+        let aux = ConfigureWindowAux::new()
+            .x(0)
+            .y(0)
+            .width(width)
+            .height(height);
+        let _ = connection.configure_window(child as u32, &aux);
+        let _ = connection.flush();
+    }
+
+    pub fn set_visible(&self, child: cef_window_handle_t, visible: bool) {
+        let Some((connection, _)) = &self.connection else {
+            return;
+        };
+        let _ = if visible {
+            connection.map_window(child as u32)
+        } else {
+            connection.unmap_window(child as u32)
+        };
+        let _ = connection.flush();
+    }
+
+    /// Gives keyboard focus to the browser's window. Chromium does not take X11 input focus
+    /// for an embedded child by itself; without this, keys only reach the page while the
+    /// mouse pointer is over it.
+    pub fn focus_child(&self, child: cef_window_handle_t) {
+        let Some((connection, _)) = &self.connection else {
+            return;
+        };
+        let child = child as u32;
+        // Chromium answers a focus-in by moving the focus on to its own inner window. Taking
+        // it back from there would make the two chase each other forever.
+        if self.focus_is_inside(connection, child) {
+            return;
+        }
+        let _ = connection.set_input_focus(InputFocus::PARENT, child, x11rb::CURRENT_TIME);
+        let _ = connection.flush();
+    }
+
+    /// Whether the X11 input focus is on `window` or one of its descendants.
+    fn focus_is_inside(&self, connection: &RustConnection, window: u32) -> bool {
+        let Some(mut current) = connection
+            .get_input_focus()
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|reply| reply.focus)
+        else {
+            return false;
+        };
+        // Chromium nests only a couple of windows; the bound guards against a stale tree.
+        for _ in 0..16 {
+            if current == window {
+                return true;
+            }
+            let Some(tree) = connection
+                .query_tree(current)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            else {
+                return false;
+            };
+            if tree.parent == x11rb::NONE || tree.parent == tree.root {
+                return false;
+            }
+            current = tree.parent;
+        }
+        false
+    }
+
+    /// Gives keyboard focus back to the shell's own window.
+    pub fn focus_host(&self, host: HostWindow) {
+        let (Some((connection, _)), HostWindow::X11(window)) = (&self.connection, host) else {
+            return;
+        };
+        let _ = connection.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME);
+        let _ = connection.flush();
+    }
+}
