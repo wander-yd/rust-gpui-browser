@@ -516,6 +516,8 @@ impl Engine for CefEngine {
         // CEF must see every browser close before it can shut down cleanly.
         let deadline = Instant::now() + Duration::from_secs(3);
         while self.open_browsers.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            // Closing a browser's window is itself a native event on X11.
+            self.native.dispatch_native_events();
             do_message_loop_work();
             std::thread::sleep(Duration::from_millis(5));
         }
