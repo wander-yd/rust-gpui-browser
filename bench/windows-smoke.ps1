@@ -33,6 +33,26 @@ public static class Win32 {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int max);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+        public int cbSize; public int flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+    // The window class of whichever window of the foreground application has the keyboard.
+    public static string FocusedClass() {
+        IntPtr foreground = GetForegroundWindow();
+        var info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(GetWindowThreadProcessId(foreground, IntPtr.Zero), ref info)) return "unknown";
+        var name = new System.Text.StringBuilder(256);
+        GetClassName(info.hwndFocus, name, name.Capacity);
+        return info.hwndFocus == IntPtr.Zero ? "no window" : name.ToString();
+    }
 }
 "@
 
@@ -66,6 +86,8 @@ function Click($x, $y) {
 function CloseTab {
     $app.Refresh()
     [Win32]::SetForegroundWindow($app.MainWindowHandle) | Out-Null
+    $foreground = [Win32]::GetForegroundWindow() -eq $app.MainWindowHandle
+    Write-Host "before Ctrl+W: browser window in front: $foreground; keyboard is in a window of class: $([Win32]::FocusedClass())"
     [System.Windows.Forms.SendKeys]::SendWait('^w')
 }
 

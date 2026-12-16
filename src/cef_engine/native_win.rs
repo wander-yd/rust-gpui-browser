@@ -70,7 +70,8 @@ impl Native {
     /// Hiding CEF's window takes the page off the screen, but the page keeps running as if
     /// it were shown: `visibilityState` stays "visible" and it paints 60 frames a second
     /// (found by `bench/windows-smoke.ps1`). Chromium only treats a page as hidden when its
-    /// own window, a child of CEF's, is hidden or shown, so both are.
+    /// own window, a child of CEF's, is hidden or shown, so both are. Chromium's window is
+    /// always changed while CEF's is showing; otherwise it does not notice (smoke test).
     pub fn set_visible(
         &self,
         host: HostWindow,
@@ -81,21 +82,27 @@ impl Native {
         if visible {
             self.set_bounds(host, child, bounds);
         }
-        let show = if visible { SW_SHOWNA } else { SW_HIDE };
         let page = Self::page_window(child);
         // SAFETY: `child` is the live HWND CEF returned for this browser, and `page` is
         // checked; stale handles make these calls fail harmlessly.
         unsafe {
-            if !page.is_null() {
-                ShowWindow(page, show);
+            if visible {
+                ShowWindow(win32_handle(child), SW_SHOWNA);
+                if !page.is_null() {
+                    ShowWindow(page, SW_SHOWNA);
+                }
+            } else {
+                if !page.is_null() {
+                    ShowWindow(page, SW_HIDE);
+                }
+                ShowWindow(win32_handle(child), SW_HIDE);
             }
-            ShowWindow(win32_handle(child), show);
         }
     }
 
     /// Hides an already hidden browser's page once more, for a hide that came too early:
-    /// Chromium ignores it until it has shown a new browser's page once. Its window is
-    /// shown and hidden again while CEF's window around it stays hidden.
+    /// Chromium ignores it until it has shown a new browser's page once. Both windows are
+    /// shown and hidden again in one go, before Windows gets to paint them.
     pub fn hide_again(&self, child: cef_window_handle_t, _bounds: PixelRect) {
         let page = Self::page_window(child);
         if page.is_null() {
@@ -103,8 +110,10 @@ impl Native {
         }
         // SAFETY: as above.
         unsafe {
+            ShowWindow(win32_handle(child), SW_SHOWNA);
             ShowWindow(page, SW_SHOWNA);
             ShowWindow(page, SW_HIDE);
+            ShowWindow(win32_handle(child), SW_HIDE);
         }
     }
 
