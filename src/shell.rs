@@ -80,7 +80,10 @@ impl BrowserShell {
     ) -> Self {
         let host = host_window(window);
         if host.is_none() {
-            eprintln!("shell: this window cannot host a native page view ({} engine)", engine.name());
+            eprintln!(
+                "shell: this window cannot host a native page view ({} engine)",
+                engine.name()
+            );
         }
         let address = cx.new(|cx| TextInput::new("Search or enter address", cx));
         let address_focus = address.focus_handle(cx);

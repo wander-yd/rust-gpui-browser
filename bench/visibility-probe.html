@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- Reports whether the browser tells a page it is in the background.
+     Serve this folder (python3 -m http.server 8765), open #A, #B and #C in three tabs,
+     and read the server log: only the tab that is shown may report s=visible, and the
+     frame counter of the others must stop. -->
+<title>vis</title><body>visibility probe<script>
+const id = location.hash.slice(1) || 'x';
+let n = 0, frames = 0;
+function raf(){ frames++; requestAnimationFrame(raf); } raf();
+setInterval(() => fetch('/beat?id=' + id + '&s=' + document.visibilityState + '&n=' + (n++) + '&frames=' + frames).catch(()=>{}), 2000);
+document.addEventListener('visibilitychange', () => fetch('/change?id=' + id + '&s=' + document.visibilityState).catch(()=>{}));
+</script>

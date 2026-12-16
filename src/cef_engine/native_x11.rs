@@ -13,10 +13,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    ConfigureWindowAux, ConnectionExt, CreateWindowAux, InputFocus, WindowClass,
+    ConfigureWindowAux, ConnectionExt, CreateWindowAux, InputFocus, StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
 
 /// The native event type CEF passes to keyboard handlers on this platform.
 pub type OsKeyEvent = cef::sys::XEvent;
@@ -33,8 +34,22 @@ pub struct Native {
     /// A second, private connection to the X server. X11 lets any client configure any
     /// window, so this does not need to share GPUI's or Chromium's connection.
     connection: Option<(RustConnection, usize)>,
-    /// The container window created inside each host window.
-    containers: RefCell<HashMap<u32, u32>>,
+    /// The container created inside each host window.
+    containers: RefCell<HashMap<u32, Container>>,
+}
+
+/// The windows that hold the pages of one host window, bottom to top: the browsers of the
+/// tabs that are not shown, the cover, then the browser of the tab that is shown.
+#[derive(Clone, Copy)]
+struct Container {
+    /// CEF's parent window. See [`Native::parent_for`].
+    window: u32,
+    /// An empty window that hides every browser stacked below it.
+    ///
+    /// Chromium treats a page as hidden (no painting, throttled timers, `visibilityState`
+    /// "hidden") only when the X server reports its window as fully obscured. It does not
+    /// notice when an ancestor window is unmapped, so hidden tabs stay mapped under this.
+    cover: u32,
 }
 
 impl Native {
@@ -91,10 +106,11 @@ impl Native {
             return 0;
         };
         if let Some(container) = self.containers.borrow().get(&host) {
-            return *container as cef_window_handle_t;
+            return container.window as cef_window_handle_t;
         }
         let screen = &connection.setup().roots[*screen];
-        let Ok(container) = connection.generate_id() else {
+        let (Ok(container), Ok(cover)) = (connection.generate_id(), connection.generate_id())
+        else {
             return 0;
         };
         // A different depth than the parent is only accepted with an explicit visual,
@@ -116,13 +132,38 @@ impl Native {
             screen.root_visual,
             &aux,
         );
-        let mapped = connection.map_window(container);
+        let cover_created = connection.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            cover,
+            container,
+            0,
+            0,
+            bounds.width.max(1) as u16,
+            bounds.height.max(1) as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            COPY_FROM_PARENT,
+            &CreateWindowAux::new().background_pixel(CONTAINER_BACKGROUND),
+        );
+        let mapped = connection
+            .map_window(cover)
+            .and_then(|_| connection.map_window(container));
         // Wait for the server so that CEF, on its own connection, finds the window.
-        if created.is_err() || mapped.is_err() || connection.sync().is_err() {
+        if created.is_err()
+            || cover_created.is_err()
+            || mapped.is_err()
+            || connection.sync().is_err()
+        {
             eprintln!("x11: could not create the page container window");
             return 0;
         }
-        self.containers.borrow_mut().insert(host, container);
+        self.containers.borrow_mut().insert(
+            host,
+            Container {
+                window: container,
+                cover,
+            },
+        );
         container as cef_window_handle_t
     }
 
@@ -141,32 +182,32 @@ impl Native {
         };
         let width = bounds.width.max(1) as u32;
         let height = bounds.height.max(1) as u32;
-        if let Some(container) = self.containers.borrow().get(&host) {
-            let aux = ConfigureWindowAux::new()
-                .x(bounds.x)
-                .y(bounds.y)
-                .width(width)
-                .height(height);
-            let _ = connection.configure_window(*container, &aux);
-        }
         let aux = ConfigureWindowAux::new()
             .x(0)
             .y(0)
             .width(width)
             .height(height);
+        if let Some(container) = self.containers.borrow().get(&host) {
+            let _ = connection.configure_window(container.window, &aux.x(bounds.x).y(bounds.y));
+            let _ = connection.configure_window(container.cover, &aux);
+        }
         let _ = connection.configure_window(child as u32, &aux);
         let _ = connection.flush();
     }
 
+    /// Shows a browser by raising it above the cover, or hides it by lowering it below.
+    /// See [`Container::cover`] for why a hidden browser is not unmapped.
     pub fn set_visible(&self, child: cef_window_handle_t, visible: bool) {
         let Some((connection, _)) = &self.connection else {
             return;
         };
-        let _ = if visible {
-            connection.map_window(child as u32)
+        let stack_mode = if visible {
+            StackMode::ABOVE
         } else {
-            connection.unmap_window(child as u32)
+            StackMode::BELOW
         };
+        let aux = ConfigureWindowAux::new().stack_mode(stack_mode);
+        let _ = connection.configure_window(child as u32, &aux);
         let _ = connection.flush();
     }
 
