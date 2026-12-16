@@ -25,14 +25,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Cache CEF binaries
-        uses: actions/cache@v6
+      - name: Restore CEF binaries
+        id: cef-cache
+        uses: actions/cache/restore@v6
         with:
           path: .cef
           key: cef-windows-${{ hashFiles('Cargo.lock') }}
 
-      - name: Cache Cargo build
-        uses: actions/cache@v6
+      - name: Restore Cargo build
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -45,6 +47,25 @@ jobs:
 
       - name: Build
         run: cargo build --release
+
+      # Saved here, not at the end of the job, so that a failing smoke test does not throw
+      # away twelve minutes of downloading and compiling.
+      - name: Save CEF binaries
+        if: steps.cef-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cef
+          key: cef-windows-${{ hashFiles('Cargo.lock') }}
+
+      - name: Save Cargo build
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-${{ hashFiles('Cargo.lock') }}
 
       # The executable needs libcef.dll and Chromium's resource files beside it; cef-dll-sys
       # copied them into target/release during the build.
@@ -66,9 +87,10 @@ jobs:
           path: dist
           if-no-files-found: error
 
-      # Runs the real window on this machine: does it start, does a page load inside it, and
-      # are background tabs told that they are hidden. It cannot judge how the window looks;
-      # the screenshot in the "windows-smoke-test" artifact is for that.
+      # Runs the real window on this machine: does it start, does a page load inside it, do
+      # clicks on tabs switch pages, and are background tabs told that they are hidden. It
+      # cannot judge how the window looks; the screenshots in the "windows-smoke-test"
+      # artifact are for that.
       - name: Smoke test
         shell: pwsh
         run: bench/windows-smoke.ps1 -AppDir dist -OutDir smoke
