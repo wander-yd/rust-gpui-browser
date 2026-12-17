@@ -5,9 +5,11 @@
 
 ## 0. 拿到程序（不需要安装 Rust 或 Visual Studio）
 
-1. 打开这个仓库的 Pull Request 页面，点 **Checks**，选 **Windows build**。
-2. 在页面底部的 **Artifacts** 里下载 `rust-gpui-browser-windows`，解压到任意文件夹。
-3. 双击 `rust-gpui-browser.exe`。
+1. 先登录 GitHub。没登录时能看到文件名，但不能下载。
+2. 打开仓库顶部的 **Actions** 页，点列表里最上面一条带绿色对勾的记录（左边写着 Windows build）。
+3. 把打开的页面拉到最下面，有一块叫 **Artifacts**。点里面的 `rust-gpui-browser-windows`，
+   会下载一个约 190 MB 的压缩包。
+4. 解压到任意文件夹，双击 `rust-gpui-browser.exe`。
 
 如果 Windows build 是红色（失败），不用继续，把失败告诉 Claude 即可。
 
